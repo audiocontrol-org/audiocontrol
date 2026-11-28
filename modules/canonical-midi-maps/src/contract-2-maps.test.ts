@@ -84,7 +84,7 @@ describe('contract 2 maps', () => {
 
   it('ua-api-vision.yaml has the Channel and 560 EQ pages', () => {
     const map = unwrap(parseControllerMap(read('ua-api-vision.yaml'), surface(), layout()), 'ua-api-vision.yaml');
-    expect(map.plugin.luna_plugin_ids).toEqual(['uaudio_api_vision_ext']);
+    expect(map.plugin.luna_plugin_ids).toEqual(['uaudio_api_vision_channel_strip', 'uaudio_api_vision_ext']);
     expect(map.pages.map((p) => p.name)).toEqual(['Channel', '560 EQ']);
     expect(map.metadata.description).toContain('560');
     expect(map.pages[0]?.assignments).toHaveLength(20);

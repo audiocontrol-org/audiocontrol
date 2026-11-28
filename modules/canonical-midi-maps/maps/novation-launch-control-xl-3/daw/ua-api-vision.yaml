@@ -5,13 +5,14 @@ metadata:
   name: API Vision Channel
   description: >-
     A starter map for the API Vision channel strip, using only parameters LUNA reports for
-    it. The 560 bands on the "560 EQ" page show only when the plugin's EQ Select is on 560;
-    EQ Select is a stepped parameter and stays a mouse control. The layout it pairs with is
+    it. The 560 bands on the "560 EQ" page show only when the plugin's EQ selector (EQ Type
+    on the channel strip, EQ Select on the console) is on 560; it is a stepped parameter and
+    stays a mouse control. The layout it pairs with is
     a starter for the layout editor to replace.
 plugin:
   manufacturer: Universal Audio
   name: API Vision Channel Strip
-  luna_plugin_ids: [uaudio_api_vision_ext]
+  luna_plugin_ids: [uaudio_api_vision_channel_strip, uaudio_api_vision_ext]
 pages:
   - name: Channel
     assignments:
