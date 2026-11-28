@@ -50,22 +50,24 @@ describe('contract 2 maps', () => {
     ]);
   });
 
-  it('surface.yaml has 52 controls with the documented addresses', () => {
+  it('surface.yaml has 54 controls with the documented addresses', () => {
     const s = surface();
     expect(s.surface).toBe('lcxl3-daw');
     expect(s.ports).toEqual({ input: 'LCXL3 1 DAW Out', output: 'LCXL3 1 DAW In' });
     const byId = new Map(s.controls.map((c) => [c.id, c]));
-    expect(s.controls).toHaveLength(52);
+    expect(s.controls).toHaveLength(54);
     expect(s.controls.filter((c) => c.kind === 'encoder')).toHaveLength(24);
     expect(s.controls.filter((c) => c.kind === 'fader')).toHaveLength(8);
-    expect(s.controls.filter((c) => c.kind === 'button')).toHaveLength(20);
+    expect(s.controls.filter((c) => c.kind === 'button')).toHaveLength(22);
     expect(byId.get('encoder_1_1')?.address).toEqual({ channel: 16, cc: 13 });
     expect(byId.get('encoder_3_8')?.address).toEqual({ channel: 16, cc: 36 });
     expect(byId.get('fader_1')?.address).toEqual({ channel: 16, cc: 5 });
     expect(byId.get('fader_8')?.address).toEqual({ channel: 16, cc: 12 });
     expect(byId.get('button_top_1')?.address).toEqual({ channel: 1, cc: 37 });
     expect(byId.get('button_bottom_8')?.address).toEqual({ channel: 1, cc: 52 });
-    expect(byId.get('button_side')?.address).toEqual({ channel: 1, cc: 104 });
+    expect(byId.get('logo')?.address).toEqual({ channel: 1, cc: 104 });
+    expect(byId.get('page_up')?.address).toEqual({ channel: 1, cc: 106 });
+    expect(byId.get('page_down')?.address).toEqual({ channel: 1, cc: 107 });
     expect(byId.get('play')?.address).toEqual({ channel: 1, cc: 116 });
     expect(byId.get('record')?.address).toEqual({ channel: 1, cc: 118 });
     expect(byId.get('shift')?.address).toEqual({ channel: 7, cc: 63 });
@@ -75,9 +77,8 @@ describe('contract 2 maps', () => {
 
   it('layout.yaml binds page.next and the transport roles', () => {
     const l = layout();
-    const roles = l.bindings.map((b) => b.role);
-    expect(roles).toContain('page.next');
-    expect(roles).toContain('page.previous');
+    expect(l.bindings).toContainEqual({ role: 'page.next', press: { control: 'page_down' } });
+    expect(l.bindings).toContainEqual({ role: 'page.previous', press: { control: 'page_up' } });
     expect(l.feedback).toContainEqual({ role: 'transport.play', active: 33, inactive: 39 });
     expect(l.feedback).toContainEqual({ role: 'transport.record', active: 5, inactive: 7 });
   });

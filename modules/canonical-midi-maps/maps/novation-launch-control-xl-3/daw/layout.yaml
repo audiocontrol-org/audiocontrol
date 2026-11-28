@@ -5,8 +5,8 @@ version: 1.0.0
 surface: lcxl3-daw
 kind: layout
 bindings:
-  - { role: page.next, press: { control: button_side } }
-  - { role: page.previous, press: { control: button_side, with: shift } }
+  - { role: page.next, press: { control: page_down } }
+  - { role: page.previous, press: { control: page_up } }
   - { role: transport.play, press: { control: play } }
   - { role: transport.record, press: { control: record } }
 feedback:

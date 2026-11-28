@@ -58,9 +58,11 @@ controls:
   - { id: button_bottom_6, kind: button, address: { channel: 1, cc: 50 } }
   - { id: button_bottom_7, kind: button, address: { channel: 1, cc: 51 } }
   - { id: button_bottom_8, kind: button, address: { channel: 1, cc: 52 } }
-  # The button left of fader 1 (measured: channel 1, CC 104). Its printed label is unknown,
-  # so the id stays a placeholder until the hardware is read.
-  - { id: button_side, kind: button, address: { channel: 1, cc: 104 } }
+  # The Novation logo button (measured: channel 1, CC 104).
+  - { id: logo, kind: button, address: { channel: 1, cc: 104 } }
+  # The Page up and Page down buttons (read on the hardware: CC 106 and CC 107).
+  - { id: page_up, kind: button, address: { channel: 1, cc: 106 } }
+  - { id: page_down, kind: button, address: { channel: 1, cc: 107 } }
   - { id: play, kind: button, address: { channel: 1, cc: 116 } }
   - { id: record, kind: button, address: { channel: 1, cc: 118 } }
   - { id: shift, kind: button, address: { channel: 7, cc: 63 } }
