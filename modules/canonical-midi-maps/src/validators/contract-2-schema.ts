@@ -57,6 +57,7 @@ export const SurfaceProfileSchema = z
           .optional(),
         follow: MessageSchema.optional(),
         label: z.array(MessageSchema).optional(),
+        clear_label: z.array(MessageSchema).optional(),
         announce: z.array(MessageSchema).optional(),
         indicate: z.object({ message: MessageSchema, off: byte }).strict().optional(),
       })

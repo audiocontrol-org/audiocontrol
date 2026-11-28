@@ -85,6 +85,11 @@ protocol:
   label:
     - { sysex: "F0 00 20 29 02 15 04 {cc} 62 F7" }
     - { sysex: "F0 00 20 29 02 15 06 {cc} 01 {text} F7" }
+  # The LCXL3 keeps the old text when sent text of length 0, so a clear sends one space
+  # (read on the hardware).
+  clear_label:
+    - { sysex: "F0 00 20 29 02 15 04 {cc} 62 F7" }
+    - { sysex: "F0 00 20 29 02 15 06 {cc} 01 20 F7" }
   announce:
     - { sysex: "F0 00 20 29 02 15 04 36 62 F7" }
     - { sysex: "F0 00 20 29 02 15 06 36 01 {text} F7" }

@@ -91,6 +91,13 @@ function checkProfile(profile: SurfaceProfile): string[] {
   protocol.release.forEach((m, i) => checkMessage(`protocol.release[${i}]`, m, errors));
   if (protocol.follow) checkMessage('protocol.follow', protocol.follow, errors);
   protocol.label?.forEach((m, i) => checkMessage(`protocol.label[${i}]`, m, errors));
+  protocol.clear_label?.forEach((m, i) => {
+    checkMessage(`protocol.clear_label[${i}]`, m, errors);
+    if ('sysex' in m && m.sysex.includes('{text}')) errors.push(`protocol.clear_label[${i}].sysex: {text} has no value in a clear`);
+  });
+  if (protocol.label !== undefined && protocol.clear_label === undefined) {
+    errors.push('protocol.clear_label: required with protocol.label, to clear a control the page leaves out');
+  }
   protocol.announce?.forEach((m, i) => checkMessage(`protocol.announce[${i}]`, m, errors));
   if (protocol.indicate) checkMessage('protocol.indicate.message', protocol.indicate.message, errors);
 

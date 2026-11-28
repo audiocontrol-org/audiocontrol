@@ -32,6 +32,7 @@ export interface SurfaceProtocol {
   mode?: { address: CcAddress; ready: number[]; suspended: Array<{ values: number[]; reason: string }> } | undefined;
   follow?: Message | undefined; // keeps a `follows` control at a value
   label?: Message[] | undefined; // names one control
+  clear_label?: Message[] | undefined; // clears one control's label; required with `label`, no {text}
   announce?: Message[] | undefined; // a transient surface-wide message
   indicate?: { message: Message; off: number } | undefined;
 }

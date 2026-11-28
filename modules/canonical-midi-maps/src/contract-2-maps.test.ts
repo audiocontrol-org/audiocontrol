@@ -73,6 +73,7 @@ describe('contract 2 maps', () => {
     expect(byId.get('shift')?.address).toEqual({ channel: 7, cc: 63 });
     expect(s.controls.filter((c) => c.follows === true).map((c) => c.kind)).toEqual(Array(24).fill('encoder'));
     expect(s.protocol.mode?.ready).toEqual([1, 2]);
+    expect(s.protocol.clear_label).toEqual([{ sysex: 'F0 00 20 29 02 15 04 {cc} 62 F7' }, { sysex: 'F0 00 20 29 02 15 06 {cc} 01 20 F7' }]);
   });
 
   it('layout.yaml binds page.next and the transport roles', () => {

@@ -36,6 +36,7 @@ function profileDoc(): Doc {
       },
       follow: { cc: { channel: '{channel}', number: '{cc}', value: '{value}' } },
       label: [{ sysex: 'F0 00 22 {cc} {text} F7' }],
+      clear_label: [{ sysex: 'F0 00 22 {cc} 20 F7' }],
       announce: [{ sysex: 'F0 00 23 {text} F7' }],
       indicate: { message: { cc: { channel: '{channel}', number: '{cc}', value: '{state}' } }, off: 0 },
     },
@@ -115,6 +116,16 @@ describe('parseSurfaceProfile', () => {
   it('rejects an unknown placeholder', () => {
     const r = parseSurfaceProfile(stringify(withProtocol({ label: [{ sysex: 'F0 {foo} F7' }] })));
     expectErrors(r.ok ? { ok: true } : r, 'protocol.label[0].sysex: unknown placeholder {foo}');
+  });
+
+  it('requires clear_label when the profile has label', () => {
+    const r = parseSurfaceProfile(stringify(withProtocol({ clear_label: undefined })));
+    expectErrors(r.ok ? { ok: true } : r, 'protocol.clear_label: required with protocol.label, to clear a control the page leaves out');
+  });
+
+  it('rejects {text} in clear_label', () => {
+    const r = parseSurfaceProfile(stringify(withProtocol({ clear_label: [{ sysex: 'F0 00 22 {cc} {text} F7' }] })));
+    expectErrors(r.ok ? { ok: true } : r, 'protocol.clear_label[0].sysex: {text} has no value in a clear');
   });
 
   it('rejects a sysex token that is neither a hex pair nor a placeholder', () => {
