@@ -14,7 +14,7 @@ plugin:
   name: API Vision Channel Strip
   luna_plugin_ids: [uaudio_api_vision_channel_strip, uaudio_api_vision_ext]
 pages:
-  - name: Channel
+  - name: Main
     assignments:
       - { control: encoder_1_1, parameter: { id: 550_hf_freq, name: 550 HF Freq } }
       - { control: encoder_1_2, parameter: { id: 550_hf_gain, name: 550 HF Gain } }
