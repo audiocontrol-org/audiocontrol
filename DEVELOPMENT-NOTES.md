@@ -11,6 +11,45 @@ Each correction is tagged by category for pattern analysis:
 
 ---
 
+## 2026-12-25: MC-500mkII to LUNA setup, bar-0 locate and Play fixes
+
+### Feature: midi-macro-bridge
+### Worktree: midi-macro-bridge
+
+### Goal
+
+Control LUNA from an MC-500mkII with working locate, in a project whose tempo map follows a live performance and whose bar 1 sits after the project start.
+
+### Accomplished
+
+- `75014ad4`: bar 0 is a real position, locate handles LUNA's nudge base, and Start plays from bar 1. Confirmed on hardware by the user.
+- Tempo changes needed no bridge code. The user recorded the MC-500's sync output while it chased LUNA's MIDI clock, then switched the MC-500 to that track. It needed a 90 ms delay, documented in the bridge README.
+- v0.4.1 version bump and changelog.
+
+### Didn't Work
+
+- The first fix still used return-to-zero for Start, which began about 90 ms ahead of bar 1.
+- The first `make gates` run failed because `pnpm` and `tsx` weren't installed.
+- `midi-macro-bridge --help` is not a supported flag; it starts the bridge.
+
+### Course Corrections
+
+- [PROCESS] Commit early and often, and install missing tools instead of leaving gates unrun.
+- [FABRICATION] Blamed LUNA's silence on a settings save; the user had turned off LUNA's connection.
+- [UX] The user spotted that Play from bar 1 started at time 0.
+
+### Quantitative
+
+- User messages: ~18
+- Commits: 2
+- User corrections: 3
+
+### Insights
+
+The bridge's debug log settled every behavior question about LUNA's jog and position display. Check release prerequisites (certificate, notary profile, Docker) before promising a release from a given machine.
+
+---
+
 ## 2026-05-23: roland-bugfix — V3-IMPORT closure + post-migration doc sync
 
 ### Feature: roland-bugfix

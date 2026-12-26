@@ -123,6 +123,26 @@ port. LUNA's MIDI output should only route to the MC-500's MIDI IN
 (for clock chase, if you want that), not to anything this tool
 listens to.
 
+## Striping a sync track
+
+To follow a LUNA project with many tempo changes, a sequencer such as the
+MC-500 can chase a sync track recorded in LUNA. The bridge isn't involved
+in the recording:
+
+1. Turn off the `MIDI Macro Bridge` row in LUNA's MIDI Control Surfaces.
+2. Send LUNA's MIDI clock to the sequencer, set the sequencer to MIDI
+   sync, and record its sync output to an audio track.
+3. Turn LUNA's MIDI clock off, set the sequencer to tape sync, and turn
+   the bridge row back on.
+
+**The sequencer runs slightly early.** This was seen in a project whose
+bar 1 sat 107 ticks (about 90 ms) after the project start; delaying the
+sync track by 90 ms lined it up. The likely cause, not confirmed by
+capturing LUNA's clock, is that LUNA sends Start at the beginning of the
+project and the sequencer takes that as bar 1. If so, the offset is a
+fixed number of ticks, so check the alignment where the tempo is furthest
+from the opening tempo.
+
 ## Known limitations
 
 - **MC-500 SPP is gated by MIDI sync mode.** The MC-500 only
