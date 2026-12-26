@@ -28,6 +28,7 @@ mod mcu;
 mod midi;
 mod mixer_state;
 mod paths;
+mod song_bars;
 mod state;
 mod web;
 
@@ -42,6 +43,7 @@ use crate::locate::{
 use crate::mcu::PositionTracker;
 use crate::mixer_state::StripStates;
 use crate::midi::VirtualMcuPair;
+use crate::song_bars::SharedSongBars;
 use crate::state::{Machine, TransportEvent, TransportState};
 use crate::web::state::{
     BridgeState, Cmd, EventLine, EventSource, PortStatus, PortStatuses, SseFrame, Status,
@@ -122,6 +124,7 @@ struct MidiConnections {
 /// the previous `MidiConnections` before invoking this function.
 fn setup_midi_connections(
     config: &Config,
+    song: &SharedSongBars,
 ) -> Result<(MidiConnections, mpsc::Receiver<(EventSource, SurfaceEvent)>)> {
     // Per-event surface channel. Each event is tagged with its source
     // (MC-500 or LCXL3) so the main loop can emit correctly-tagged EventLines.
@@ -160,7 +163,7 @@ fn setup_midi_connections(
     } else {
         let tx_mc500 = transport_tx.clone();
         let port = config.midi_input_port.clone();
-        match midi::connect(&port, move |event| {
+        match midi::connect(&port, song.clone(), move |event| {
             if let Err(e) = tx_mc500.send((EventSource::Mc500, SurfaceEvent::Transport(event))) {
                 error!(?e, "channel send failed");
             }
@@ -659,7 +662,8 @@ fn run_bridge(
     // picture across loop iterations. `None` means the bridge is in
     // the `Panicked` state; the loop spins but does no MIDI I/O.
 
-    let (conns, rx) = setup_midi_connections(&config)?;
+    let song = SharedSongBars::default();
+    let (conns, rx) = setup_midi_connections(&config, &song)?;
     let mut connections: Option<MidiConnections> = Some(conns);
     let mut transport_rx: Option<mpsc::Receiver<(EventSource, SurfaceEvent)>> = Some(rx);
 
@@ -805,7 +809,7 @@ fn run_bridge(
                     let _ = connections.take();
                     let _ = transport_rx.take();
 
-                    match setup_midi_connections(&new_config) {
+                    match setup_midi_connections(&new_config, &song) {
                         Ok((new_conns, new_rx)) => {
                             connections = Some(new_conns);
                             transport_rx = Some(new_rx);
@@ -863,7 +867,7 @@ fn run_bridge(
         if let Some(c) = connections.as_mut() {
             while let Ok(bytes) = c.mcu_bytes_rx.try_recv() {
                 let (hb_fired, state_change) =
-                    handle_mcu_byte_idle(&bytes, &c.pair, &mut tracker);
+                    handle_mcu_byte_idle(&bytes, &c.pair, &mut tracker, &song);
                 if hb_fired {
                     mcu_heartbeat_at = Some(SystemTime::now());
                     emit_event(
@@ -910,6 +914,7 @@ fn run_bridge(
                                 &status_tx,
                                 mcu_heartbeat_at,
                                 &active_config,
+                                &song,
                             )?;
                         }
 
@@ -967,6 +972,7 @@ fn run_bridge(
                                     &status_tx,
                                     mcu_heartbeat_at,
                                     &active_config,
+                                    &song,
                                 )?;
                             } else {
                                 // Mixer pan path.
@@ -1369,6 +1375,7 @@ fn sync_mc500_to_luna_after_stop(
     pair: &Option<Rc<RefCell<VirtualMcuPair>>>,
     tracker: &mut PositionTracker,
     mc500_out: Option<&mut midir::MidiOutputConnection>,
+    song: &SharedSongBars,
 ) {
     const SETTLE_WINDOW: Duration = Duration::from_millis(500);
 
@@ -1381,7 +1388,7 @@ fn sync_mc500_to_luna_after_stop(
         let remaining = deadline.saturating_duration_since(Instant::now());
         let poll = remaining.min(Duration::from_millis(50));
         match mcu_bytes_rx.recv_timeout(poll) {
-            Ok(bytes) => { handle_mcu_byte_idle(&bytes, pair, tracker); },
+            Ok(bytes) => { handle_mcu_byte_idle(&bytes, pair, tracker, song); },
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
@@ -1392,7 +1399,7 @@ fn sync_mc500_to_luna_after_stop(
         return;
     };
 
-    let spp = midi::bar_to_spp_message(bar);
+    let spp = midi::bar_to_spp_message(bar, &song.lock().expect("song bars lock poisoned"));
     match out.send(&spp) {
         Ok(()) => info!(bar, "sync-on-stop: sent SPP to MC-500"),
         Err(e) => warn!(?e, bar, "sync-on-stop: SPP send failed"),
@@ -1436,6 +1443,7 @@ fn handle_mcu_byte_idle(
     bytes: &[u8],
     pair: &Option<Rc<RefCell<VirtualMcuPair>>>,
     tracker: &mut PositionTracker,
+    song: &SharedSongBars,
 ) -> (bool, Option<mcu::McuStateChange>) {
     let hex = bytes
         .iter()
@@ -1458,6 +1466,9 @@ fn handle_mcu_byte_idle(
         }
     }
     if let Some(update) = mcu::parse_cc_display(bytes) {
+        song.lock()
+            .expect("song bars lock poisoned")
+            .on_display(update, Instant::now());
         let before_bar = tracker.current_bar();
         if let Some(pos) = tracker.apply(update) {
             tracing::debug!(
@@ -1505,6 +1516,7 @@ fn handle_transport_event(
     status_tx: &watch::Sender<Status>,
     mcu_heartbeat_at: Option<SystemTime>,
     active_config: &Config,
+    song: &SharedSongBars,
 ) -> Result<()> {
     let state_before = machine.state();
     // Locating needs LUNA's position feedback, so without it Start keeps
@@ -1587,6 +1599,7 @@ fn handle_transport_event(
                 &c.pair,
                 tracker,
                 c.mc500_out.as_mut(),
+                song,
             );
         }
     }
@@ -2495,14 +2508,15 @@ mod tests {
             ..Config::default()
         };
 
-        let result1 = setup_midi_connections(&config);
+        let song = SharedSongBars::default();
+        let result1 = setup_midi_connections(&config, &song);
         assert!(result1.is_ok(), "first call failed: {:?}", result1.err());
 
         // Drop the first connections before the second call so both
         // can safely be "alive" sequentially (not simultaneously).
         drop(result1);
 
-        let result2 = setup_midi_connections(&config);
+        let result2 = setup_midi_connections(&config, &song);
         assert!(result2.is_ok(), "second call failed: {:?}", result2.err());
     }
 }

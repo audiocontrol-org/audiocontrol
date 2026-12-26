@@ -980,6 +980,16 @@ The LCXL3 has one LCD screen, not eight per-strip displays. In Live and Logic th
 - [x] Hardware check: MC-500mkII + LUNA 3.1.2, locate to specific bars, Play from bars 1 and 3
 - [x] Document the sync-track offset in the bridge README
 
+## Changing time signatures
+
+- [x] Capture how the MC-500 reports bars of other lengths (7/4 steps by 28 sixteenths)
+- [x] Measure bar lengths from LUNA's display during playback, checked by replaying a captured 7/4 session
+- [x] Measure bar lengths from MC-500 bar steps
+- [x] Use them for locate and sync-on-stop; keep them in memory only
+- [x] Hardware check: step through a song with five 7/4 bars, then locate past each one
+- [ ] Hardware check: bar lengths measured from LUNA playback alone
+- [ ] Hardware check: a signature counted in eighths (LUNA's tick range for these is assumed, not captured)
+
 ## Open Issues
 
 ### Track ◀/▶ buttons don't move LUNA selection

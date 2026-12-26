@@ -26,6 +26,7 @@
 
 use anyhow::{anyhow, Context, Result};
 use midir::{MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
+use std::sync::Mutex;
 use tracing::{debug, info};
 
 #[cfg(target_os = "macos")]
@@ -39,6 +40,7 @@ use midir::os::unix::{VirtualInput, VirtualOutput};
 // at the top of the file — the Linux virtual-endpoint path uses
 // them, but so does connect_output on every platform.
 
+use crate::song_bars::{SharedSongBars, SongBars};
 use crate::state::TransportEvent;
 
 // ---------------------------------------------------------------------------
@@ -120,11 +122,16 @@ pub fn split_midi_messages(bytes: &[u8]) -> Vec<Vec<u8>> {
 
 /// Connect to the first MIDI input port whose name contains
 /// `port_substring` (case-insensitive). Events are delivered by
-/// calling `on_event` from midir's callback thread.
+/// calling `on_event` from midir's callback thread. `song` turns the
+/// sequencer's positions into bars.
 ///
 /// Keep the returned connection alive for as long as you want to
 /// receive events — dropping it closes the port.
-pub fn connect<F>(port_substring: &str, mut on_event: F) -> Result<MidiInputConnection<()>>
+pub fn connect<F>(
+    port_substring: &str,
+    song: SharedSongBars,
+    mut on_event: F,
+) -> Result<MidiInputConnection<()>>
 where
     F: FnMut(TransportEvent) + Send + 'static,
 {
@@ -154,7 +161,7 @@ where
             matching,
             "mc500-transport",
             move |_timestamp, bytes, _| {
-                if let Some(evt) = parse_transport(bytes) {
+                if let Some(evt) = parse_transport(bytes, &song) {
                     debug!(?evt, raw = ?bytes, "transport event received");
                     on_event(evt);
                 }
@@ -228,17 +235,12 @@ pub fn connect_output(port_substring: &str) -> Result<MidiOutputConnection> {
     Ok(conn)
 }
 
-/// Encode a 1-based bar number as a MIDI Song Position Pointer
+/// Encode the start of a 1-based bar as a MIDI Song Position Pointer
 /// message. SPP carries position as 14-bit MIDI beats (16th notes)
 /// with bit-level split: `F2 ll hh` where `(hh << 7) | ll` is the
-/// beat count. In 4/4, bar N corresponds to `(N - 1) * 16` beats.
-///
-/// The current assumption is 4/4. A session in other time signatures
-/// will see the MC-500 land on the right bar number but not
-/// necessarily the musically-matching place — acceptable for the
-/// sync-on-stop use case since bar accuracy is what matters.
-pub fn bar_to_spp_message(bar: u32) -> [u8; 3] {
-    let midi_beats = bar.saturating_sub(1).saturating_mul(16);
+/// beat count. `song` supplies the length of the bars before it.
+pub fn bar_to_spp_message(bar: u32, song: &SongBars) -> [u8; 3] {
+    let midi_beats = song.start_of(bar);
     // 14-bit limit: SPP's two data bytes carry 7 bits each.
     let clamped = midi_beats.min((1 << 14) - 1);
     let ll = (clamped & 0x7F) as u8;
@@ -475,37 +477,26 @@ where
 /// - `0xFB` — Continue (play from current position)
 /// - `0xFC` — Stop
 /// - `0xF2 ll hh` — SPP (Song Position Pointer) — the 14-bit value
-///   `(hh << 7) | ll` is the target **in MIDI beats** (16ths). We
-///   convert to whole-bar target assuming 4/4 (16 MIDI beats per
-///   bar), rounding down so mid-bar SPPs land on the containing bar.
-///   The MC-500's locate targets bar boundaries in practice, so
-///   rounding is a defensive fallback; a bar-accurate LOCATE on the
-///   MC-500 emits an SPP that's an exact multiple of 16.
+///   `(hh << 7) | ll` is the target **in MIDI beats** (16ths). `song`
+///   turns it into the bar containing that position.
 ///
 /// Returns None for anything else (clock, active sensing, notes, etc.).
-///
-/// The 4/4 assumption here only affects what bar value we *request*
-/// of the locate controller. The controller's closed-loop verifies
-/// against LUNA's actual bar display (from the MCU position stream)
-/// regardless of time signature, so an SPP target in a 3/4 section
-/// will still land on the bar LUNA considers to match — it just
-/// won't necessarily be what the MC-500 operator *intended* if the
-/// session has time-signature changes. Acceptable v1 limitation;
-/// the closed-loop design is correct, only the target interpretation
-/// is approximate.
-fn parse_transport(bytes: &[u8]) -> Option<TransportEvent> {
+fn parse_transport(bytes: &[u8], song: &Mutex<SongBars>) -> Option<TransportEvent> {
+    let song = || song.lock().expect("song bars lock poisoned");
     match bytes.first().copied()? {
-        0xFA => Some(TransportEvent::Start),
-        0xFB => Some(TransportEvent::Continue),
+        0xFA => {
+            song().on_play();
+            Some(TransportEvent::Start)
+        }
+        0xFB => {
+            song().on_play();
+            Some(TransportEvent::Continue)
+        }
         0xFC => Some(TransportEvent::Stop),
         0xF2 if bytes.len() == 3 => {
             let lsb = bytes[1] as u32;
             let msb = bytes[2] as u32;
-            let midi_beats = (msb << 7) | lsb;
-            // 16 MIDI beats per bar in 4/4. `+ 1` because SPP value 0
-            // is bar 1 in our (1-based) bar numbering convention.
-            let bar = (midi_beats / 16) + 1;
-            Some(TransportEvent::Spp(bar))
+            Some(TransportEvent::Spp(song().on_position((msb << 7) | lsb)))
         }
         _ => None,
     }
@@ -515,54 +506,74 @@ fn parse_transport(bytes: &[u8]) -> Option<TransportEvent> {
 mod tests {
     use super::*;
 
+    /// Parse with a song that is 4/4 throughout.
+    fn parse(bytes: &[u8]) -> Option<TransportEvent> {
+        parse_transport(bytes, &Mutex::new(SongBars::default()))
+    }
+
+    #[test]
+    fn spp_and_play_go_through_the_measured_song() {
+        let song = Mutex::new(SongBars::default());
+        let spp = |position: u8| parse_transport(&[0xF2, position, 0], &song);
+        assert_eq!(spp(0), Some(TransportEvent::Spp(1)));
+        assert_eq!(spp(28), Some(TransportEvent::Spp(2)));
+        assert_eq!(bar_to_spp_message(3, &song.lock().unwrap()), [0xF2, 44, 0]);
+
+        // Stopping partway through a bar says nothing about its length.
+        assert_eq!(parse_transport(&[0xFB], &song), Some(TransportEvent::Continue));
+        assert_eq!(spp(33), Some(TransportEvent::Spp(2)));
+        assert_eq!(spp(44), Some(TransportEvent::Spp(3)));
+        assert_eq!(bar_to_spp_message(3, &song.lock().unwrap()), [0xF2, 44, 0]);
+    }
+
     #[test]
     fn parses_start_byte() {
-        assert_eq!(parse_transport(&[0xFA]), Some(TransportEvent::Start));
+        assert_eq!(parse(&[0xFA]), Some(TransportEvent::Start));
     }
 
     #[test]
     fn parses_continue_byte() {
-        assert_eq!(parse_transport(&[0xFB]), Some(TransportEvent::Continue));
+        assert_eq!(parse(&[0xFB]), Some(TransportEvent::Continue));
     }
 
     #[test]
     fn parses_stop_byte() {
-        assert_eq!(parse_transport(&[0xFC]), Some(TransportEvent::Stop));
+        assert_eq!(parse(&[0xFC]), Some(TransportEvent::Stop));
     }
 
     #[test]
     fn ignores_midi_clock() {
         // 0xF8 is MIDI clock tick — arrives 24x per quarter note,
         // we don't want to react to these.
-        assert_eq!(parse_transport(&[0xF8]), None);
+        assert_eq!(parse(&[0xF8]), None);
     }
 
     #[test]
     fn parses_spp_as_bar_target_in_4_4() {
         // `0xF2 00 00` → midi_beats = 0 → bar 1 (start of song).
-        assert_eq!(parse_transport(&[0xF2, 0x00, 0x00]), Some(TransportEvent::Spp(1)));
+        assert_eq!(parse(&[0xF2, 0x00, 0x00]), Some(TransportEvent::Spp(1)));
         // 16 MIDI beats = 1 bar in 4/4 → bar 2.
-        assert_eq!(parse_transport(&[0xF2, 0x10, 0x00]), Some(TransportEvent::Spp(2)));
+        assert_eq!(parse(&[0xF2, 0x10, 0x00]), Some(TransportEvent::Spp(2)));
         // 32 MIDI beats = bar 3.
-        assert_eq!(parse_transport(&[0xF2, 0x20, 0x00]), Some(TransportEvent::Spp(3)));
+        assert_eq!(parse(&[0xF2, 0x20, 0x00]), Some(TransportEvent::Spp(3)));
         // `0xF2 40 01` = (0x01 << 7) | 0x40 = 192 midi beats = 12 bars
         // → bar 13.
-        assert_eq!(parse_transport(&[0xF2, 0x40, 0x01]), Some(TransportEvent::Spp(13)));
+        assert_eq!(parse(&[0xF2, 0x40, 0x01]), Some(TransportEvent::Spp(13)));
     }
 
     #[test]
     fn spp_rounds_mid_bar_to_containing_bar() {
         // 15 MIDI beats = not quite a full bar; rounds down to bar 1.
-        assert_eq!(parse_transport(&[0xF2, 0x0F, 0x00]), Some(TransportEvent::Spp(1)));
+        assert_eq!(parse(&[0xF2, 0x0F, 0x00]), Some(TransportEvent::Spp(1)));
         // 17 MIDI beats = just past bar 2 downbeat; bar 2.
-        assert_eq!(parse_transport(&[0xF2, 0x11, 0x00]), Some(TransportEvent::Spp(2)));
+        assert_eq!(parse(&[0xF2, 0x11, 0x00]), Some(TransportEvent::Spp(2)));
     }
 
     #[test]
     fn rejects_malformed_spp() {
         // SPP without its two data bytes — not a complete message.
-        assert_eq!(parse_transport(&[0xF2]), None);
-        assert_eq!(parse_transport(&[0xF2, 0x00]), None);
+        assert_eq!(parse(&[0xF2]), None);
+        assert_eq!(parse(&[0xF2, 0x00]), None);
     }
 
     #[test]
@@ -571,14 +582,14 @@ mod tests {
         // parsed, recover the same bar — confirms the encode/decode
         // functions agree on the 4/4 × 16 midi-beats-per-bar model.
         for bar in [1, 2, 5, 10, 99, 255, 500] {
-            let msg = bar_to_spp_message(bar);
-            assert_eq!(parse_transport(&msg), Some(TransportEvent::Spp(bar)));
+            let msg = bar_to_spp_message(bar, &SongBars::default());
+            assert_eq!(parse(&msg), Some(TransportEvent::Spp(bar)));
         }
     }
 
     #[test]
     fn bar_to_spp_has_sysex_status_and_two_data_bytes() {
-        let msg = bar_to_spp_message(1);
+        let msg = bar_to_spp_message(1, &SongBars::default());
         assert_eq!(msg[0], 0xF2);
         assert!(msg[1] < 0x80);
         assert!(msg[2] < 0x80);
@@ -586,7 +597,7 @@ mod tests {
 
     #[test]
     fn bar_1_encodes_as_zero_position() {
-        assert_eq!(bar_to_spp_message(1), [0xF2, 0x00, 0x00]);
+        assert_eq!(bar_to_spp_message(1, &SongBars::default()), [0xF2, 0x00, 0x00]);
     }
 
     #[test]
@@ -594,7 +605,7 @@ mod tests {
         // (16384 - 1) / 16 + 1 ≈ bar 1025 is roughly the top of the
         // 14-bit range. Beyond that the encoder saturates rather
         // than wrapping so a stray huge bar number doesn't alias.
-        let msg = bar_to_spp_message(10_000);
+        let msg = bar_to_spp_message(10_000, &SongBars::default());
         assert_eq!(msg[0], 0xF2);
         assert_eq!(msg[1], 0x7F);
         assert_eq!(msg[2], 0x7F);
@@ -602,18 +613,18 @@ mod tests {
 
     #[test]
     fn ignores_note_on() {
-        assert_eq!(parse_transport(&[0x90, 60, 100]), None);
+        assert_eq!(parse(&[0x90, 60, 100]), None);
     }
 
     #[test]
     fn ignores_empty_message() {
-        assert_eq!(parse_transport(&[]), None);
+        assert_eq!(parse(&[]), None);
     }
 
     #[test]
     fn ignores_active_sensing() {
         // 0xFE is Active Sensing — some hardware spams it.
-        assert_eq!(parse_transport(&[0xFE]), None);
+        assert_eq!(parse(&[0xFE]), None);
     }
 
     // ---- split_midi_messages ---------------------------------------------
