@@ -5,6 +5,17 @@ All notable changes to `midi-macro-bridge` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v0.4.2
+
+### Highlights
+- **Locate works in songs with changing time signatures.** The MC-500 sends its position in sixteenth notes, and the bridge used to assume every bar was 4/4, so LUNA could land on the wrong bar after a change. It now measures each bar's length as you work, when LUNA plays through it or when you step the MC-500 forward one bar at a time from bar 1. There is nothing to set up.
+- The position sent back to the MC-500 when you stop uses the measured lengths too.
+
+### Notes
+- Bars not measured yet count as 4/4, so a jump past a time signature change can land on the wrong bar until that part has been played or stepped through.
+- Nothing is saved. The bridge starts afresh when it restarts, and when a bar measures differently from before.
+- Confirmed on an MC-500mkII with LUNA in a song with five 7/4 bars, by stepping. Measuring from LUNA playback was checked against a recorded session. Signatures counted in eighths have only been simulated.
+
 ## v0.4.1
 
 Fix-only release for closed-loop locate and Play in LUNA projects whose bar 1 sits after the project start. LUNA creates these when it maps the project tempo to an audio file: bar 1 lands on the detected downbeat, leaving a partial bar 0 in front of it.

@@ -986,7 +986,8 @@ The LCXL3 has one LCD screen, not eight per-strip displays. In Live and Logic th
 - [x] Measure bar lengths from LUNA's display during playback, checked by replaying a captured 7/4 session
 - [x] Measure bar lengths from MC-500 bar steps
 - [x] Use them for locate and sync-on-stop; keep them in memory only
-- [ ] Hardware check: locate past several 7/4 bars after playing the song through
+- [x] Hardware check: step through a song with five 7/4 bars, then locate past each one
+- [ ] Hardware check: bar lengths measured from LUNA playback alone
 - [ ] Hardware check: a signature counted in eighths (LUNA's tick range for these is assumed, not captured)
 
 ## Open Issues
