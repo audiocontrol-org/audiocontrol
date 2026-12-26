@@ -5,6 +5,20 @@ All notable changes to `midi-macro-bridge` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v0.4.1
+
+Fix-only release for closed-loop locate and Play in LUNA projects whose bar 1 sits after the project start. LUNA creates these when it maps the project tempo to an audio file: bar 1 lands on the detected downbeat, leaving a partial bar 0 in front of it.
+
+### Fixes
+- Locate no longer stalls for 3 seconds, with Play and Stop queued behind it, when LUNA's playhead is in bar 0. Bar 0 is now treated as a real position.
+- Play from bar 1 now starts at bar 1. It used to return to the start of the project, which could be ahead of bar 1 and leave the sequencer and LUNA out of sync.
+- Locate no longer lands on the wrong bar after a return-to-zero. LUNA counts bar nudges from the last located bar rather than the displayed one, and the bridge now allows for that.
+- Locate works straight after connecting, before LUNA has reported a position.
+
+### Notes
+- Play (MIDI Start) received while LUNA is already playing still restarts from the beginning of the project, not bar 1.
+- If you stripe a sync track in one of these projects, it may need a short delay to line up. See "Striping a sync track" in the README.
+
 ## v0.4.0
 
 ### Highlights

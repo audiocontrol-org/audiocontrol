@@ -364,14 +364,10 @@ fn build_status(
     connections: &MidiConnections,
     config: &Config,
 ) -> Status {
-    let last_bar = {
-        let b = tracker.current_bar();
-        if b == 0 { None } else { Some(b) }
-    };
     Status {
         bridge_state,
         transport: machine.state(),
-        last_bar,
+        last_bar: tracker.known_bar(),
         last_event_at,
         ports: connections.port_statuses.clone(),
         mcu_heartbeat_at,
@@ -1391,11 +1387,10 @@ fn sync_mc500_to_luna_after_stop(
         };
     }
 
-    let bar = tracker.current_bar();
-    if bar == 0 {
+    let Some(bar) = tracker.known_bar() else {
         info!("sync-on-stop: no tracked position from LUNA; skipping SPP");
         return;
-    }
+    };
 
     let spp = midi::bar_to_spp_message(bar);
     match out.send(&spp) {
@@ -1512,9 +1507,18 @@ fn handle_transport_event(
     active_config: &Config,
 ) -> Result<()> {
     let state_before = machine.state();
-    let actions = machine.handle(event);
+    // Locating needs LUNA's position feedback, so without it Start keeps
+    // its return-to-zero form.
+    let can_locate =
+        locate_enabled && connections.as_ref().is_some_and(|c| c.pair.is_some());
+    let playing_from_bar_one =
+        event == TransportEvent::Start && can_locate && machine.start_from_bar_one();
+    let actions = if playing_from_bar_one { vec![] } else { machine.handle(event) };
 
-    if actions.is_empty() {
+    if playing_from_bar_one {
+        info!(?event, ?state_before, "playing from bar 1");
+        emit_event(events_tx, events_history, ev_source, format!("{event:?} → play from bar 1"));
+    } else if actions.is_empty() {
         info!(
             ?event,
             ?state_before,
@@ -1553,9 +1557,14 @@ fn handle_transport_event(
     }
 
     if let TransportState::Locating { target, .. } = machine.state() {
+        let request = if playing_from_bar_one {
+            locate::Request::play_from(target)
+        } else {
+            locate::Request::locate(target)
+        };
         if let (Some(c), Some(trx)) = (connections.as_mut(), transport_rx) {
             run_locate_step(
-                target,
+                request,
                 &c.mcu_bytes_rx,
                 trx,
                 &c.pair,
@@ -1612,7 +1621,7 @@ fn handle_transport_event(
 
 #[allow(clippy::too_many_arguments)]
 fn run_locate_step(
-    target: u32,
+    request: locate::Request,
     mcu_bytes_rx: &mpsc::Receiver<Vec<u8>>,
     transport_rx: &mpsc::Receiver<(EventSource, SurfaceEvent)>,
     pair: &Option<Rc<RefCell<VirtualMcuPair>>>,
@@ -1624,7 +1633,7 @@ fn run_locate_step(
 ) -> Result<()> {
     if !locate_enabled {
         warn!(
-            target,
+            ?request,
             "SPP received but [locate] enabled=false in config — cancelling"
         );
         let post = machine.complete_locate(false, false);
@@ -1643,7 +1652,7 @@ fn run_locate_step(
             backend,
             config: cfg,
         };
-        controller.run(target)?
+        controller.run(request)?
     };
 
     let (reached, queued_start) = match &outcome {
@@ -1666,7 +1675,6 @@ struct McuPositionSource<'a> {
     bytes_rx: &'a mpsc::Receiver<Vec<u8>>,
     tracker: &'a mut PositionTracker,
     pair: Option<&'a Rc<RefCell<VirtualMcuPair>>>,
-    has_seen_position: bool,
 }
 
 impl<'a> McuPositionSource<'a> {
@@ -1675,12 +1683,10 @@ impl<'a> McuPositionSource<'a> {
         tracker: &'a mut PositionTracker,
         pair: Option<&'a Rc<RefCell<VirtualMcuPair>>>,
     ) -> Self {
-        let has_seen_position = tracker.current_bar() != 0;
         Self {
             bytes_rx,
             tracker,
             pair,
-            has_seen_position,
         }
     }
 
@@ -1708,11 +1714,7 @@ impl<'a> McuPositionSource<'a> {
 
 impl<'a> PositionSource for McuPositionSource<'a> {
     fn current_bar(&self) -> Option<u32> {
-        if self.has_seen_position {
-            Some(self.tracker.current_bar())
-        } else {
-            None
-        }
+        self.tracker.known_bar()
     }
 
     fn wait_for_position_change(&mut self, timeout: Duration) -> Option<u32> {
@@ -1730,7 +1732,6 @@ impl<'a> PositionSource for McuPositionSource<'a> {
                     self.handle_heartbeat(&bytes);
                     if let Some(update) = mcu::parse_cc_display(&bytes) {
                         if let Some(pos) = self.tracker.apply(update) {
-                            self.has_seen_position = true;
                             result = Some(pos.bar);
                             break;
                         }

@@ -235,6 +235,22 @@ impl Machine {
         }
     }
 
+    /// Handle a Start by locating to bar 1 rather than returning to
+    /// zero. MIDI Start means "from the top of the song", which is bar 1;
+    /// LUNA's zero is the start of the project, and a project whose first
+    /// downbeat comes later has a partial bar 0 ahead of it.
+    ///
+    /// Returns `true` if the machine is now `Locating` and the caller
+    /// must run the locate and then play. Returns `false`, changing
+    /// nothing, unless stopped.
+    pub fn start_from_bar_one(&mut self) -> bool {
+        let stopped = self.state == TransportState::Stopped;
+        if stopped {
+            self.state = TransportState::Locating { target: 1 };
+        }
+        stopped
+    }
+
     /// Called by the main loop once the LocateController reports its
     /// outcome. Transitions out of `Locating` back to the appropriate
     /// resting state and returns any Actions that should fire as a
@@ -281,6 +297,23 @@ mod tests {
     fn start_from_stopped_rewinds_and_plays() {
         let mut m = Machine::new();
         assert_eq!(m.handle(E::Start), vec![A::ReturnToZero, A::Play]);
+        assert_eq!(m.state(), Playing);
+    }
+
+    #[test]
+    fn start_from_bar_one_locates_then_plays() {
+        let mut m = Machine::new();
+        assert!(m.start_from_bar_one());
+        assert_eq!(m.state(), Locating { target: 1 });
+        assert_eq!(m.complete_locate(true, true), vec![A::Play]);
+        assert_eq!(m.state(), Playing);
+    }
+
+    #[test]
+    fn start_from_bar_one_does_nothing_while_playing() {
+        let mut m = Machine::new();
+        m.handle(E::Start);
+        assert!(!m.start_from_bar_one());
         assert_eq!(m.state(), Playing);
     }
 

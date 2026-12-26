@@ -971,6 +971,15 @@ The LCXL3 has one LCD screen, not eight per-strip displays. In Live and Logic th
 - [ ] All test cases above pass on the user's rig
 - [ ] User confirms the page-aware V-pot mapping + LCD mirror is more useful than the Phase 9b "all rows → pan" baseline
 
+## Bar-0 projects: locate and Play from bar 1
+
+- [x] Treat bar 0 as a real position; suppress it only as a digit-carry transient
+- [x] Handle LUNA's nudge base differing from the displayed bar after return-to-zero
+- [x] Wake LUNA's position display when the position is unknown
+- [x] MIDI Start locates to bar 1 rather than returning to the project start
+- [x] Hardware check: MC-500mkII + LUNA 3.1.2, locate to specific bars, Play from bars 1 and 3
+- [x] Document the sync-track offset in the bridge README
+
 ## Open Issues
 
 ### Track ◀/▶ buttons don't move LUNA selection

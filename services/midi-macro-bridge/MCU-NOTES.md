@@ -401,14 +401,27 @@ needed, no inter-message gap required.
   than "1 bar" we'll see the magnitude drift, which the
   oscillation detector will catch.
 
+**Nudges start from the last located bar, not the displayed one.**
+Verified 2026-12-26 against a live LUNA 3.1.2 session: return-to-zero
+moves the displayed position but not the bar that jog messages count
+from. After a locate to bar 1, then return-to-zero (display: bar 0),
+`B0 3C 01` lands on bar 2. All later nudges move one bar as expected.
+
+**Zero is not always bar 1.** When LUNA maps a project's tempo to an
+audio file it puts bar 1 on the detected downbeat, so the project can
+begin in a partial bar 0. The session above rests at `0|4|853`, 107
+ticks (of 960) before bar 1, after return-to-zero.
+
 ### How Start composes
 
-Phase 1-2's Start event ("rewind and play from bar 1") has no
-direct MCU equivalent. It composes as `[ReturnToZero, Continue]`
-in the `Action` sequence — four SysEx-free button messages
-emitted back-to-back (8 bytes total at ~100 ms combined latency).
-The state machine already emits `Vec<Action>`, so no refactor
-needed to support composites.
+MIDI Start means "play from the top", which is bar 1. With position
+feedback available the bridge runs a closed-loop locate to bar 1 and then
+sends Continue; if the playhead is already there, that is Continue alone.
+
+Without it (keystroke backend, or `[locate] enabled = false`), and for a
+Start received while already playing, it composes as
+`[ReturnToZero, Continue]`, which plays from the start of the project
+even when that is ahead of bar 1.
 
 ## Bar-step results (decisive for closed-loop locate)
 

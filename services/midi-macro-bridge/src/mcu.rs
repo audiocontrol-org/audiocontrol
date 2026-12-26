@@ -140,7 +140,8 @@ pub struct PositionUpdate {
 #[derive(Debug, Clone)]
 pub struct PositionTracker {
     digits: [DigitChar; DIGIT_COUNT],
-    last_emitted_bar: u32,
+    /// `None` until LUNA has written a bar digit.
+    last_emitted_bar: Option<u32>,
 }
 
 impl Default for PositionTracker {
@@ -153,7 +154,7 @@ impl PositionTracker {
     pub fn new() -> Self {
         Self {
             digits: [DigitChar::Blank; DIGIT_COUNT],
-            last_emitted_bar: 0,
+            last_emitted_bar: None,
         }
     }
 
@@ -166,35 +167,36 @@ impl PositionTracker {
         if idx >= DIGIT_COUNT {
             return None;
         }
+        let displayed_before = self.known_bar();
         self.digits[idx] = update.value;
+        let bar = self.known_bar()?;
 
-        let bar = self.current_bar();
-        // LUNA's bars are 1-based; a composed bar of 0 after we've
-        // already emitted a real bar is a digit-carry transient at
-        // decade boundaries (e.g. 9→10: d7 rolls '9'→'0' before d8
-        // goes blank→'1', so the midpoint composes to 0). Treating it
-        // as a real position update fools the closed-loop controller
-        // into nudging backward for one iteration before the second
-        // update arrives.
-        if bar == 0 && self.last_emitted_bar != 0 {
+        // Bar 0 is a real place: LUNA puts bar 1 on the detected
+        // downbeat, so audio ahead of it sits in bar 0. The exception is
+        // a digit carry, where the low digits roll to '0' before the next
+        // one up is written (9→10 shows 0; 99→100 shows 90, then 0).
+        // Reporting that would make the closed-loop controller nudge
+        // backward until the second update arrives.
+        if bar == 0 && matches!(displayed_before, Some(9 | 90)) {
             return None;
         }
-        if bar != self.last_emitted_bar {
-            let previous_bar = self.last_emitted_bar;
-            self.last_emitted_bar = bar;
-            Some(PositionUpdate {
-                previous_bar,
-                bar,
-            })
-        } else {
-            None
+        if self.last_emitted_bar == Some(bar) {
+            return None;
         }
+        let previous_bar = self.last_emitted_bar.replace(bar).unwrap_or(0);
+        Some(PositionUpdate { previous_bar, bar })
+    }
+
+    /// The bar LUNA is displaying, or `None` while its bar digits are
+    /// all blank (LUNA hasn't reported a position since connecting).
+    pub fn known_bar(&self) -> Option<u32> {
+        let blank = (7..=9).all(|i| self.digit(i) == DigitChar::Blank);
+        (!blank).then(|| self.current_bar())
     }
 
     /// Current bar value, composed from digits 7, 8, 9 (BBT layout).
-    /// When all three are blank (before LUNA has ever sent the display)
-    /// this returns 0 — callers that need to distinguish "before first
-    /// update" from "on bar 0" should track that via the update events.
+    /// Blank digits count as 0; use `known_bar` to tell "no position yet"
+    /// from "on bar 0".
     pub fn current_bar(&self) -> u32 {
         self.digit(9).as_u32() * 100 + self.digit(8).as_u32() * 10 + self.digit(7).as_u32()
     }
@@ -570,19 +572,64 @@ mod tests {
         );
     }
 
-    /// Initial composed value of 0 (before the first non-zero bar is
-    /// seen) must not be filtered — the guard only applies after
-    /// `last_emitted_bar` has advanced past 0.
     #[test]
-    fn bar_zero_filter_does_not_suppress_initial_state() {
+    fn position_is_unknown_until_luna_writes_a_bar_digit() {
         let mut t = PositionTracker::new();
-        // No emission on a blank→'0' digit write because bar is still 0
-        // and last_emitted_bar is still 0 (nothing to report).
-        assert_eq!(feed(&mut t, 0x47, 0x30), None);
-        // Then an actual move to bar 1 emits normally.
+        assert_eq!(t.known_bar(), None);
+        // LUNA's surface-init burst blanks every digit: still unknown.
+        for cc in 0x40..=0x49 {
+            assert_eq!(feed(&mut t, cc, 0x20), None);
+        }
+        assert_eq!(t.known_bar(), None);
+        // An explicit '0' is a real place on the timeline.
+        assert_eq!(
+            feed(&mut t, 0x47, 0x30),
+            Some(PositionUpdate { previous_bar: 0, bar: 0 })
+        );
+        assert_eq!(t.known_bar(), Some(0));
+    }
+
+    /// Captured 2026-12-26 from a project whose bar 1 was placed on a
+    /// live recording's first downbeat: Stop returns LUNA to
+    /// `0|4|853`, just ahead of bar 1.
+    #[test]
+    fn rest_at_bar_zero_is_a_real_position() {
+        let mut t = PositionTracker::new();
+        for d7 in [0x30, 0x31, 0x32, 0x33, 0x34] {
+            feed(&mut t, 0x47, d7);
+        }
+        assert_eq!(
+            feed(&mut t, 0x47, 0x30),
+            Some(PositionUpdate { previous_bar: 4, bar: 0 })
+        );
+        assert_eq!(t.known_bar(), Some(0));
+    }
+
+    /// 1 → 0 → 1 must report the second arrival at bar 1; otherwise a
+    /// locate from bar 0 sees its own nudge as "no movement".
+    #[test]
+    fn returning_to_bar_one_from_bar_zero_is_reported() {
+        let mut t = PositionTracker::new();
+        feed(&mut t, 0x47, 0x31);
+        feed(&mut t, 0x47, 0x30);
         assert_eq!(
             feed(&mut t, 0x47, 0x31),
             Some(PositionUpdate { previous_bar: 0, bar: 1 })
+        );
+    }
+
+    /// 99→100 passes through 90 then 0 before the hundreds digit lands.
+    #[test]
+    fn suppresses_bar_zero_transient_at_hundred_boundary() {
+        let mut t = PositionTracker::new();
+        feed(&mut t, 0x48, 0x39);
+        feed(&mut t, 0x47, 0x39);
+        assert_eq!(t.known_bar(), Some(99));
+        feed(&mut t, 0x47, 0x30);
+        assert_eq!(feed(&mut t, 0x48, 0x30), None);
+        assert_eq!(
+            feed(&mut t, 0x49, 0x31),
+            Some(PositionUpdate { previous_bar: 90, bar: 100 })
         );
     }
 

@@ -196,69 +196,103 @@ impl LatencyStats {
     }
 }
 
+/// What the user has asked for so far during a locate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Request {
+    target: u32,
+    queued_start: bool,
+}
+
+impl Request {
+    /// Move to `target` and stay there.
+    pub fn locate(target: u32) -> Self {
+        Self { target, queued_start: false }
+    }
+
+    /// Move to `target`, then play.
+    pub fn play_from(target: u32) -> Self {
+        Self { target, queued_start: true }
+    }
+
+    /// Fold in every pending event. Successive SPPs coalesce to the
+    /// latest target. Returns `false` if Stop cancelled the locate.
+    fn absorb(&mut self, events: &mut dyn EventSource, iterations: u32) -> bool {
+        while let Some(event) = events.try_recv() {
+            match event {
+                LocateEvent::NewTarget(t) => {
+                    info!(iterations, old_target = self.target, new_target = t, "locate: target coalesced");
+                    self.target = t;
+                }
+                LocateEvent::Stop => return false,
+                LocateEvent::QueuePlay => {
+                    info!(iterations, "locate: Start/Continue queued for after completion");
+                    self.queued_start = true;
+                }
+            }
+        }
+        true
+    }
+}
+
+/// How often to check for competing events while waiting on LUNA's
+/// initial position.
+const INITIAL_POSITION_POLL: Duration = Duration::from_millis(50);
+
 impl<'a> LocateController<'a> {
     /// Drive the closed-loop locate. Blocks until the locate reaches
     /// the target, is cancelled, times out, or hits a safety cap.
-    pub fn run(self, initial_target: u32) -> Result<LocateOutcome> {
+    pub fn run(self, mut request: Request) -> Result<LocateOutcome> {
         let locate_start = Instant::now();
-        let mut target = initial_target;
-        let mut queued_start = false;
         let mut iterations: u32 = 0;
         let mut prev_delta_sign: i32 = 0;
         let mut stats = LatencyStats::default();
 
-        // Block on the first position reading. Covers the
-        // reconnection-quirk case documented in MCU-NOTES.md where
-        // LUNA pauses its position-display stream during the
-        // surface-init handshake.
-        let start_bar = match self.position.current_bar() {
-            Some(b) => b,
-            None => match self
-                .position
-                .wait_for_position_change(self.config.initial_position_timeout)
-            {
-                Some(b) => b,
-                None => {
-                    warn!(
-                        timeout_ms = self.config.initial_position_timeout.as_millis() as u64,
-                        "locate: no initial position from LUNA — aborting"
-                    );
-                    return Ok(LocateOutcome::NoInitialPosition);
-                }
-            },
+        // LUNA says nothing about position after a (re)connect until its
+        // playhead moves (see MCU-NOTES.md), so nudge once to wake it.
+        // Keep listening meanwhile: a Stop must not queue up behind this.
+        let mut woken = false;
+        let mut last_bar = loop {
+            if let Some(bar) = self.position.current_bar() {
+                break bar;
+            }
+            if !request.absorb(self.events, iterations) {
+                log_locate_exit("cancelled by Stop", iterations, request.target, &stats, locate_start);
+                return Ok(LocateOutcome::Cancelled { iterations });
+            }
+            if !woken {
+                self.backend.emit(&[Action::BarForward])?;
+                woken = true;
+            }
+            let remaining = self
+                .config
+                .initial_position_timeout
+                .saturating_sub(locate_start.elapsed());
+            if remaining.is_zero() {
+                warn!(
+                    timeout_ms = self.config.initial_position_timeout.as_millis() as u64,
+                    "locate: no initial position from LUNA — aborting"
+                );
+                return Ok(LocateOutcome::NoInitialPosition);
+            }
+            self.position
+                .wait_for_position_change(remaining.min(INITIAL_POSITION_POLL));
         };
-        info!(target, start_bar, "locate begin");
+        info!(target = request.target, start_bar = last_bar, "locate begin");
 
         loop {
-            // Drain any competing events before deciding the next
-            // step. Multiple SPPs in quick succession get coalesced
-            // to the latest target naturally — try_recv loops until
-            // the queue is empty, so the last NewTarget wins.
-            while let Some(event) = self.events.try_recv() {
-                match event {
-                    LocateEvent::NewTarget(t) => {
-                        info!(iterations, old_target = target, new_target = t, "locate: target coalesced");
-                        target = t;
-                    }
-                    LocateEvent::Stop => {
-                        log_locate_exit("cancelled by Stop", iterations, target, &stats, locate_start);
-                        return Ok(LocateOutcome::Cancelled { iterations });
-                    }
-                    LocateEvent::QueuePlay => {
-                        info!(iterations, "locate: Start/Continue queued for after completion");
-                        queued_start = true;
-                    }
-                }
+            if !request.absorb(self.events, iterations) {
+                log_locate_exit("cancelled by Stop", iterations, request.target, &stats, locate_start);
+                return Ok(LocateOutcome::Cancelled { iterations });
             }
-
-            let current = self.position.current_bar().unwrap_or(start_bar);
+            let target = request.target;
+            let current = self.position.current_bar().unwrap_or(last_bar);
 
             match plan_step(current, target, prev_delta_sign) {
                 StepDecision::Reached => {
                     log_locate_exit("reached", iterations, target, &stats, locate_start);
                     return Ok(LocateOutcome::Reached {
                         iterations,
-                        queued_start,
+                        queued_start: request.queued_start,
                         final_bar: current,
                     });
                 }
@@ -285,7 +319,12 @@ impl<'a> LocateController<'a> {
                     }
 
                     let delta = target as i64 - current as i64;
-                    prev_delta_sign = if delta > 0 { 1 } else { -1 };
+                    let delta_sign = if delta > 0 { 1 } else { -1 };
+                    // LUNA nudges from the bar it last located to, which
+                    // return-to-zero and playback don't update. So the
+                    // first nudge may land anywhere; only later ones say
+                    // anything about LUNA's nudge resolution.
+                    prev_delta_sign = if iterations == 0 { 0 } else { delta_sign };
 
                     // Measure wait latency from just-before emit to
                     // the arrival of the next bar-changing position
@@ -301,6 +340,7 @@ impl<'a> LocateController<'a> {
                         .wait_for_position_change(self.config.position_timeout)
                     {
                         Some(new_bar) => {
+                            last_bar = new_bar;
                             let wait_ms = wait_start.elapsed().as_millis();
                             stats.record(wait_ms);
                             let actual_delta = new_bar as i64 - current as i64;
@@ -309,7 +349,7 @@ impl<'a> LocateController<'a> {
                                 ?action,
                                 before_bar = current,
                                 after_bar = new_bar,
-                                expected_sign = prev_delta_sign,
+                                expected_sign = delta_sign,
                                 actual_delta,
                                 wait_ms = wait_ms as u64,
                                 "locate step"
@@ -531,7 +571,7 @@ mod tests {
             config: test_config(),
         };
 
-        let outcome = ctrl.run(4).unwrap();
+        let outcome = ctrl.run(Request::locate(4)).unwrap();
         assert!(matches!(
             outcome,
             LocateOutcome::Reached {
@@ -558,7 +598,7 @@ mod tests {
             config: test_config(),
         };
 
-        let outcome = ctrl.run(7).unwrap();
+        let outcome = ctrl.run(Request::locate(7)).unwrap();
         assert!(matches!(
             outcome,
             LocateOutcome::Reached {
@@ -585,7 +625,7 @@ mod tests {
             config: test_config(),
         };
 
-        let outcome = ctrl.run(5).unwrap();
+        let outcome = ctrl.run(Request::locate(5)).unwrap();
         assert!(matches!(
             outcome,
             LocateOutcome::Reached {
@@ -599,10 +639,10 @@ mod tests {
 
     #[test]
     fn oscillation_aborts_on_sign_reversal() {
-        // Start at bar 1, target 3. First nudge overshoots to bar 5
-        // (LUNA's nudge is 4 bars, simulated). Delta flips from +2
-        // to -2 → oscillation.
-        let mut pos = FakePositionSource::new(Some(1), vec![Some(5)]);
+        // Start at bar 1, target 3, with a simulated 4-bar nudge:
+        // 1 → 5 (first nudge, not judged) → 1, and the sign flips again
+        // → oscillation.
+        let mut pos = FakePositionSource::new(Some(1), vec![Some(5), Some(1)]);
         let mut evs = FakeEventSource::empty();
         let mut be = MockBackend::new();
         let ctrl = LocateController {
@@ -612,10 +652,10 @@ mod tests {
             config: test_config(),
         };
 
-        let outcome = ctrl.run(3).unwrap();
+        let outcome = ctrl.run(Request::locate(3)).unwrap();
         assert!(matches!(
             outcome,
-            LocateOutcome::NudgeTooLarge { iterations: 1 }
+            LocateOutcome::NudgeTooLarge { iterations: 2 }
         ));
     }
 
@@ -633,7 +673,7 @@ mod tests {
             config: test_config(),
         };
 
-        let outcome = ctrl.run(4).unwrap();
+        let outcome = ctrl.run(Request::locate(4)).unwrap();
         assert!(matches!(
             outcome,
             LocateOutcome::Timeout { iterations: 1, .. }
@@ -652,7 +692,7 @@ mod tests {
             config: test_config(),
         };
 
-        let outcome = ctrl.run(4).unwrap();
+        let outcome = ctrl.run(Request::locate(4)).unwrap();
         assert_eq!(outcome, LocateOutcome::NoInitialPosition);
     }
 
@@ -674,7 +714,7 @@ mod tests {
         };
 
         // Target is 10 bars away, cap is 2 — stops at bar 3.
-        let outcome = ctrl.run(10).unwrap();
+        let outcome = ctrl.run(Request::locate(10)).unwrap();
         assert_eq!(outcome, LocateOutcome::IterationCap { last_known_bar: 3 });
     }
 
@@ -690,7 +730,7 @@ mod tests {
             config: test_config(),
         };
 
-        let outcome = ctrl.run(10).unwrap();
+        let outcome = ctrl.run(Request::locate(10)).unwrap();
         assert!(matches!(outcome, LocateOutcome::Cancelled { iterations: 0 }));
         assert_eq!(be.emitted, vec![]); // No nudges fired
     }
@@ -710,7 +750,7 @@ mod tests {
             config: test_config(),
         };
 
-        let outcome = ctrl.run(4).unwrap();
+        let outcome = ctrl.run(Request::locate(4)).unwrap();
         assert!(matches!(
             outcome,
             LocateOutcome::Reached {
@@ -733,7 +773,7 @@ mod tests {
             config: test_config(),
         };
 
-        let outcome = ctrl.run(2).unwrap();
+        let outcome = ctrl.run(Request::locate(2)).unwrap();
         assert!(matches!(
             outcome,
             LocateOutcome::Reached {
@@ -742,6 +782,91 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// Run a locate against staged fakes, returning the outcome and
+    /// every action emitted.
+    fn run_locate(
+        initial_bar: Option<u32>,
+        updates: Vec<Option<u32>>,
+        events: Vec<LocateEvent>,
+        request: Request,
+    ) -> (LocateOutcome, Vec<Action>) {
+        let mut pos = FakePositionSource::new(initial_bar, updates);
+        let mut evs = FakeEventSource::with_events(events);
+        let mut be = MockBackend::new();
+        let outcome = LocateController {
+            position: &mut pos,
+            events: &mut evs,
+            backend: &mut be,
+            config: test_config(),
+        }
+        .run(request)
+        .unwrap();
+        (outcome, be.emitted)
+    }
+
+    #[test]
+    fn locates_forward_from_bar_zero() {
+        let (outcome, emitted) = run_locate(Some(0), vec![Some(1), Some(2)], vec![], Request::locate(2));
+        assert_eq!(
+            outcome,
+            LocateOutcome::Reached { iterations: 2, queued_start: false, final_bar: 2 }
+        );
+        assert_eq!(emitted, vec![Action::BarForward; 2]);
+    }
+
+    /// LUNA stays silent about position after a (re)connect until its
+    /// playhead moves, so the controller nudges once to wake it.
+    #[test]
+    fn unknown_position_is_woken_with_one_nudge() {
+        let (outcome, emitted) = run_locate(None, vec![Some(5), Some(4), Some(3)], vec![], Request::locate(3));
+        assert!(matches!(outcome, LocateOutcome::Reached { final_bar: 3, .. }));
+        assert_eq!(
+            emitted,
+            vec![Action::BarForward, Action::BarBackward, Action::BarBackward]
+        );
+    }
+
+    #[test]
+    fn stop_while_waiting_for_initial_position_cancels() {
+        let (outcome, emitted) = run_locate(None, vec![], vec![LocateEvent::Stop], Request::locate(4));
+        assert_eq!(outcome, LocateOutcome::Cancelled { iterations: 0 });
+        assert_eq!(emitted, vec![]);
+    }
+
+    #[test]
+    fn events_while_waiting_for_initial_position_are_honoured() {
+        let (outcome, _) = run_locate(
+            None,
+            vec![Some(2)],
+            vec![LocateEvent::NewTarget(7), LocateEvent::NewTarget(2), LocateEvent::QueuePlay],
+            Request::locate(4),
+        );
+        assert_eq!(
+            outcome,
+            LocateOutcome::Reached { iterations: 0, queued_start: true, final_bar: 2 }
+        );
+    }
+
+    /// Captured 2026-12-26: LUNA displayed bar 0 after return-to-zero,
+    /// but nudged from bar 1, where the previous locate had ended.
+    #[test]
+    fn first_nudge_from_a_stale_bar_is_corrected() {
+        let (outcome, emitted) =
+            run_locate(Some(0), vec![Some(2), Some(1)], vec![], Request::locate(1));
+        assert!(matches!(outcome, LocateOutcome::Reached { final_bar: 1, .. }));
+        assert_eq!(emitted, vec![Action::BarForward, Action::BarBackward]);
+    }
+
+    #[test]
+    fn play_from_plays_without_moving_when_already_there() {
+        let (outcome, emitted) = run_locate(Some(1), vec![], vec![], Request::play_from(1));
+        assert_eq!(
+            outcome,
+            LocateOutcome::Reached { iterations: 0, queued_start: true, final_bar: 1 }
+        );
+        assert_eq!(emitted, vec![]);
     }
 
     // ---- TransportEvent → LocateEvent translation -----------------------
