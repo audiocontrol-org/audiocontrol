@@ -11,6 +11,40 @@ Each correction is tagged by category for pattern analysis:
 
 ---
 
+## 2026-12-26: v0.4.1 release and changing time signatures
+
+### Feature: midi-macro-bridge
+### Worktree: midi-macro-bridge
+
+### Goal
+
+Ship v0.4.1, then make locate correct in songs with time signature changes.
+
+### Accomplished
+
+- Released v0.4.1 (GitHub, Homebrew, notarized `.dmg`); user confirmed locate and Play.
+- `song_bars.rs`: bar lengths measured from LUNA playback and MC-500 bar steps. Replaying a captured session found its 7/4 bars.
+
+### Didn't Work
+
+- `notarytool store-credentials` over SSH: the keychain is locked there. Submitting with the password typed in worked.
+- `brew test midi-macro-bridge` timed out; cause not confirmed.
+
+### Course Corrections
+
+- [COMPLEXITY] Started with a Learn button and a saved file per song. The user wanted it learned in the background, with no song-specific files because they drift.
+
+### Quantitative
+
+- User messages: ~25
+- User corrections: 2
+
+### Insights
+
+Check what the devices already send in normal use before designing a setup step. The answer was in logs we already had.
+
+---
+
 ## 2026-12-25: MC-500mkII to LUNA setup, bar-0 locate and Play fixes
 
 ### Feature: midi-macro-bridge

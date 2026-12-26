@@ -123,6 +123,22 @@ port. LUNA's MIDI output should only route to the MC-500's MIDI IN
 (for clock chase, if you want that), not to anything this tool
 listens to.
 
+## Songs with changing time signatures
+
+The MC-500 sends its position in sixteenth notes and LUNA is moved by
+bars, so the bridge has to know how long each bar is. It measures that as
+you work, with nothing to set up:
+
+- when LUNA plays through a bar, and
+- when you step the MC-500 forward one bar at a time from bar 1.
+
+Bars it hasn't measured count as 4/4, so a jump past a time signature
+change can land on the wrong bar until that part of the song has been
+played or stepped through. Nothing is saved: the bridge starts afresh when
+it restarts, and when a bar measures differently from before.
+
+Set the same time signatures in LUNA and in the MC-500's rhythm track.
+
 ## Striping a sync track
 
 To follow a LUNA project with many tempo changes, a sequencer such as the
